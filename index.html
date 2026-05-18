@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="sv">
+<head>
+  <meta charset="UTF-8" />
+  <title>Sociogram V1</title>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/cytoscape/dist/cytoscape.min.js"></script>
+  <style>
+    body { font-family: system-ui; margin: 20px; }
+    #graph { height: 600px; border: 1px solid #ccc; margin-top: 20px; }
+    select, button, input { margin: 5px; }
+    pre { background:#f4f4f4; padding:10px; max-height:300px; overflow:auto; }
+  </style>
+</head>
+<body>
+  <h1>Sociogram V1</h1>
+
+  <input type="file" id="fileInput" accept=".xlsx,.csv" />
+
+  <h2>Tolka kolumner</h2>
+  <div id="mapping"></div>
+
+  <button onclick="build()">Bygg sociogram</button>
+  <button onclick="exportProject()">Exportera projekt</button>
+  <input type="file" id="projectInput" accept=".json" />
+
+  <div id="graph"></div>
+
+  <h2>Underlag för vald koppling</h2>
+  <pre id="details"></pre>
+
+<script>
+let rows = [];
+let columns = [];
+let mapping = {};
+
+document.getElementById("fileInput").addEventListener("change", async e => {
+  const file = e.target.files[0];
+  const buffer = await file.arrayBuffer();
+  const workbook = XLSX.read(buffer);
+  const sheet = workbook.Sheets[workbook.SheetNames[0]];
+  rows = XLSX.utils.sheet_to_json(sheet);
+  columns = Object.keys(rows[0] || {});
+  renderMapping();
+});
+
+document.getElementById("projectInput").addEventListener("change", async e => {
+  const file = e.target.files[0];
+  const text = await file.text();
+  const project = JSON.parse(text);
+  rows = project.rows || [];
+  mapping = project.mapping || {};
+  columns = Object.keys(rows[0] || {});
+  renderMapping();
+  build();
+});
+
+function renderMapping() {
+  const div = document.getElementById("mapping");
+  div.innerHTML = "";
+
+  columns.forEach(col => {
+    const row = document.createElement("div");
+    row.innerHTML = `
+      <b>${col}</b>
+      <select onchange="mapping['${col}']=this.value">
+        <option value="ignore">Ignorera</option>
+        <option value="person">Person</option>
+        <option value="organization">Organisation</option>
+        <option value="case">Ärende/händelse</option>
+        <option value="date">Datum</option>
+        <option value="text">Fritext</option>
+        <option value="source">Källa</option>
+      </select>
+    `;
+    div.appendChild(row);
+  });
+}
+
+function clean(v) {
+  return String(v ?? "").trim();
+}
+
+function nodeId(type, label) {
+  return type + ":" + label.toLowerCase();
+}
+
+function buildGraph() {
+  const nodes = new Map();
+  const edges = new Map();
+
+  function addNode(label, type) {
+    const id = nodeId(type, label);
+    if (!nodes.has(id)) nodes.set(id, { id, label, type });
+    return id;
+  }
+
+  function addEdge(a, b, strength, row) {
+    if (a === b) return;
+    const ids = [a, b].sort();
+    const id = ids[0] + "--" + ids[1];
+
+    if (!edges.has(id)) {
+      edges.set(id, {
+        id,
+        source: ids[0],
+        target: ids[1],
+        strength,
+        rows: []
+      });
+    }
+
+    edges.get(id).rows.push(row);
+  }
+
+  const personCols = columns.filter(c => mapping[c] === "person");
+  const orgCols = columns.filter(c => mapping[c] === "organization");
+  const caseCols = columns.filter(c => mapping[c] === "case");
+
+  rows.forEach(row => {
+    const persons = personCols.map(c => clean(row[c])).filter(Boolean);
+    const orgs = orgCols.map(c => clean(row[c])).filter(Boolean);
+    const cases = caseCols.map(c => clean(row[c])).filter(Boolean);
+
+    const personIds = persons.map(p => addNode(p, "person"));
+    const orgIds = orgs.map(o => addNode(o, "organization"));
+    const caseIds = cases.map(c => addNode(c, "case"));
+
+    for (let i = 0; i < personIds.length; i++) {
+      for (let j = i + 1; j < personIds.length; j++) {
+        addEdge(personIds[i], personIds[j], "strong", row);
+      }
+    }
+
+    personIds.forEach(p => {
+      orgIds.forEach(o => addEdge(p, o, "medium", row));
+      caseIds.forEach(c => addEdge(p, c, "medium", row));
+    });
+  });
+
+  return {
+    nodes: [...nodes.values()],
+    edges: [...edges.values()]
+  };
+}
+
+function build() {
+  const graph = buildGraph();
+
+  const cy = cytoscape({
+    container: document.getElementById("graph"),
+    elements: [
+      ...graph.nodes.map(n => ({
+        data: n
+      })),
+      ...graph.edges.map(e => ({
+        data: e
+      }))
+    ],
+    style: [
+      {
+        selector: "node",
+        style: {
+          label: "data(label)",
+          "background-color": "#2563eb",
+          color: "#111",
+          "font-size": 10
+        }
+      },
+      {
+        selector: 'node[type="organization"]',
+        style: {
+          "background-color": "#16a34a",
+          shape: "rectangle"
+        }
+      },
+      {
+        selector: 'node[type="case"]',
+        style: {
+          "background-color": "#f59e0b",
+          shape: "diamond"
+        }
+      },
+      {
+        selector: "edge",
+        style: {
+          width: 2,
+          "line-color": "#999"
+        }
+      },
+      {
+        selector: 'edge[strength="strong"]',
+        style: {
+          width: 4,
+          "line-style": "solid"
+        }
+      },
+      {
+        selector: 'edge[strength="medium"]',
+        style: {
+          width: 2,
+          "line-style": "solid"
+        }
+      },
+      {
+        selector: 'edge[strength="weak"]',
+        style: {
+          width: 1,
+          "line-style": "dotted"
+        }
+      },
+      {
+        selector: ".highlighted",
+        style: {
+          "background-color": "#ef4444",
+          "line-color": "#ef4444",
+          width: 5
+        }
+      }
+    ],
+    layout: { name: "cose" }
+  });
+
+  cy.on("tap", "node", evt => {
+    cy.elements().removeClass("highlighted");
+    const node = evt.target;
+    node.addClass("highlighted");
+    node.connectedEdges().addClass("highlighted");
+    node.connectedEdges().connectedNodes().addClass("highlighted");
+  });
+
+  cy.on("tap", "edge", evt => {
+    document.getElementById("details").textContent =
+      JSON.stringify(evt.target.data("rows"), null, 2);
+  });
+}
+
+function exportProject() {
+  const blob = new Blob(
+    [JSON.stringify({ rows, mapping }, null, 2)],
+    { type: "application/json" }
+  );
+
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "sociogram-project.json";
+  a.click();
+}
+</script>
+</body>
+</html>
