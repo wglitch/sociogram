@@ -7,15 +7,19 @@
   <script src="https://cdn.jsdelivr.net/npm/cytoscape/dist/cytoscape.min.js"></script>
   <style>
     body { font-family: system-ui; margin: 20px; }
-    #graph { height: 600px; border: 1px solid #ccc; margin-top: 20px; }
+    #graph { height: 650px; border: 1px solid #ccc; margin-top: 20px; }
     select, button, input { margin: 5px; }
     pre { background:#f4f4f4; padding:10px; max-height:300px; overflow:auto; }
+    .colrow { margin: 4px 0; }
   </style>
 </head>
 <body>
   <h1>Sociogram V1</h1>
 
-  <input type="file" id="fileInput" accept=".xlsx,.csv" />
+  <p>Ladda upp en eller flera Excel/CSV-filer. Nya filer läggs till i samma sociogram.</p>
+
+  <input type="file" id="fileInput" accept=".xlsx,.xls,.csv" multiple />
+  <p id="status">0 rader importerade</p>
 
   <h2>Tolka kolumner</h2>
   <div id="mapping"></div>
@@ -35,25 +39,87 @@ let columns = [];
 let mapping = {};
 
 document.getElementById("fileInput").addEventListener("change", async e => {
-  const file = e.target.files[0];
-  const buffer = await file.arrayBuffer();
-  const workbook = XLSX.read(buffer);
-  const sheet = workbook.Sheets[workbook.SheetNames[0]];
-  rows = XLSX.utils.sheet_to_json(sheet);
-  columns = Object.keys(rows[0] || {});
+  const files = [...e.target.files];
+
+  for (const file of files) {
+    const importedRows = await readSpreadsheet(file);
+
+    const rowsWithSource = importedRows.map(row => ({
+      ...row,
+      __filnamn: file.name
+    }));
+
+    rows = [...rows, ...rowsWithSource];
+  }
+
+  columns = [...new Set(rows.flatMap(row => Object.keys(row)))];
+
+  if (!mapping["__filnamn"]) {
+    mapping["__filnamn"] = "source";
+  }
+
   renderMapping();
+  updateStatus();
 });
 
 document.getElementById("projectInput").addEventListener("change", async e => {
   const file = e.target.files[0];
   const text = await file.text();
   const project = JSON.parse(text);
+
   rows = project.rows || [];
   mapping = project.mapping || {};
-  columns = Object.keys(rows[0] || {});
+  columns = [...new Set(rows.flatMap(row => Object.keys(row)))];
+
   renderMapping();
+  updateStatus();
   build();
 });
+
+async function readSpreadsheet(file) {
+  const extension = file.name.split(".").pop().toLowerCase();
+
+  if (extension === "csv") {
+    const buffer = await file.arrayBuffer();
+
+    let text = new TextDecoder("utf-8").decode(buffer);
+
+    if (text.includes("�")) {
+      text = new TextDecoder("windows-1252").decode(buffer);
+    }
+
+    const delimiter = guessDelimiter(text);
+
+    const workbook = XLSX.read(text, {
+      type: "string",
+      raw: false,
+      FS: delimiter
+    });
+
+    const sheet = workbook.Sheets[workbook.SheetNames[0]];
+    return XLSX.utils.sheet_to_json(sheet, { defval: "" });
+  }
+
+  const buffer = await file.arrayBuffer();
+  const workbook = XLSX.read(buffer, { type: "array" });
+  const sheet = workbook.Sheets[workbook.SheetNames[0]];
+
+  return XLSX.utils.sheet_to_json(sheet, { defval: "" });
+}
+
+function guessDelimiter(text) {
+  const firstLine = text.split(/\r?\n/)[0] || "";
+  const semicolons = (firstLine.match(/;/g) || []).length;
+  const commas = (firstLine.match(/,/g) || []).length;
+  return semicolons >= commas ? ";" : ",";
+}
+
+function updateStatus() {
+  document.getElementById("status").textContent =
+    rows.length + " rader importerade från " +
+    new Set(rows.map(r => r.__filnamn).filter(Boolean)).size +
+    " filer";
+}
 
 function renderMapping() {
   const div = document.getElementById("mapping");
@@ -61,18 +127,30 @@ function renderMapping() {
 
   columns.forEach(col => {
     const row = document.createElement("div");
-    row.innerHTML = `
-      <b>${col}</b>
-      <select onchange="mapping['${col}']=this.value">
-        <option value="ignore">Ignorera</option>
-        <option value="person">Person</option>
-        <option value="organization">Organisation</option>
-        <option value="case">Ärende/händelse</option>
-        <option value="date">Datum</option>
-        <option value="text">Fritext</option>
-        <option value="source">Källa</option>
-      </select>
+    row.className = "colrow";
+
+    const label = document.createElement("b");
+    label.textContent = col + " ";
+
+    const select = document.createElement("select");
+    select.innerHTML = `
+      <option value="ignore">Ignorera</option>
+      <option value="person">Person</option>
+      <option value="organization">Organisation</option>
+      <option value="case">Ärende/händelse</option>
+      <option value="date">Datum</option>
+      <option value="text">Fritext</option>
+      <option value="source">Källa</option>
     `;
+
+    select.value = mapping[col] || "ignore";
+
+    select.addEventListener("change", () => {
+      mapping[col] = select.value;
+    });
+
+    row.appendChild(label);
+    row.appendChild(select);
     div.appendChild(row);
   });
 }
@@ -91,12 +169,17 @@ function buildGraph() {
 
   function addNode(label, type) {
     const id = nodeId(type, label);
-    if (!nodes.has(id)) nodes.set(id, { id, label, type });
+
+    if (!nodes.has(id)) {
+      nodes.set(id, { id, label, type });
+    }
+
     return id;
   }
 
   function addEdge(a, b, strength, row) {
     if (a === b) return;
+
     const ids = [a, b].sort();
     const id = ids[0] + "--" + ids[1];
 
@@ -150,12 +233,8 @@ function build() {
   const cy = cytoscape({
     container: document.getElementById("graph"),
     elements: [
-      ...graph.nodes.map(n => ({
-        data: n
-      })),
-      ...graph.edges.map(e => ({
-        data: e
-      }))
+      ...graph.nodes.map(n => ({ data: n })),
+      ...graph.edges.map(e => ({ data: e }))
     ],
     style: [
       {
@@ -203,13 +282,6 @@ function build() {
         }
       },
       {
-        selector: 'edge[strength="weak"]',
-        style: {
-          width: 1,
-          "line-style": "dotted"
-        }
-      },
-      {
         selector: ".highlighted",
         style: {
           "background-color": "#ef4444",
@@ -238,7 +310,7 @@ function build() {
 function exportProject() {
   const blob = new Blob(
     [JSON.stringify({ rows, mapping }, null, 2)],
-    { type: "application/json" }
+    { type: "application/json;charset=utf-8" }
   );
 
   const a = document.createElement("a");
