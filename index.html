@@ -2,334 +2,562 @@
 <html lang="sv">
 <head>
 <meta charset="UTF-8" />
-<title>Sociogram V2</title>
+<title>Sociogram V3</title>
 
 <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/cytoscape/dist/cytoscape.min.js"></script>
 
 <style>
-body { font-family: system-ui; margin: 20px; }
+body {
+  font-family: system-ui, sans-serif;
+  margin: 0;
+  background: #f8fafc;
+  color: #111827;
+}
 
-.topbar {
+header {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  padding: 16px 24px;
+  background: #111827;
+  color: white;
 }
 
-#graph {
-  height: 600px;
-  border: 1px solid #ccc;
-  margin-top: 20px;
+header h1 {
+  margin: 0;
+  font-size: 22px;
+}
+
+button, input, select {
+  margin: 4px;
+  padding: 6px 8px;
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: 360px 1fr;
+  gap: 16px;
+  padding: 16px;
 }
 
 .panel {
-  border: 1px solid #ccc;
-  padding: 10px;
-  margin-top: 10px;
+  background: white;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  padding: 12px;
+  margin-bottom: 12px;
 }
 
-.filebox {
-  padding: 5px;
-  margin: 5px 0;
-  border-left: 6px solid;
+.import-card {
+  border: 2px solid #d1d5db;
+  border-radius: 8px;
+  padding: 10px;
+  margin-bottom: 10px;
+  background: #ffffff;
+}
+
+.import-card.locked {
+  background: #f9fafb;
+}
+
+.file-title {
+  font-weight: 700;
+  margin-bottom: 8px;
+}
+
+.column-row {
+  display: grid;
+  grid-template-columns: 1fr 160px;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+}
+
+.imported-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.file-chip {
+  border: 2px solid;
+  border-radius: 8px;
+  padding: 8px;
+  background: white;
+  min-width: 180px;
 }
 
 .legend span {
-  display:inline-block;
-  margin-right:10px;
+  display: inline-block;
+  margin-right: 12px;
+  margin-bottom: 6px;
 }
 
-pre {
-  background:#f4f4f4;
-  padding:10px;
-  max-height:300px;
-  overflow:auto;
+#graph {
+  height: 620px;
+  border: 1px solid #d1d5db;
+  background: white;
+  border-radius: 8px;
+}
+
+#details {
+  background: #f3f4f6;
+  padding: 10px;
+  max-height: 260px;
+  overflow: auto;
+  border-radius: 8px;
+  white-space: pre-wrap;
+}
+
+.small {
+  font-size: 13px;
+  color: #6b7280;
 }
 </style>
 </head>
 
 <body>
 
-<div class="topbar">
-  <h1>Sociogram V2</h1>
+<header>
+  <h1>Sociogram V3</h1>
   <div>
-    <button onclick="exportProject()">Exportera</button>
-    <input type="file" id="projectInput" accept=".json">
-    <button onclick="resetProject()">Rensa</button>
+    <button onclick="exportProject()">Exportera projekt</button>
+    <input type="file" id="projectInput" accept=".json" />
+    <button onclick="resetProject()">Rensa projekt</button>
   </div>
+</header>
+
+<div class="layout">
+
+  <aside>
+    <div class="panel">
+      <h2>Lägg till fil</h2>
+      <p class="small">Välj Excel- eller CSV-fil. Varje fil får egen tolkningsruta.</p>
+      <input type="file" id="fileInput" accept=".xlsx,.xls,.csv" />
+    </div>
+
+    <div class="panel">
+      <h2>Aktiv tolkning</h2>
+      <div id="activeImport"></div>
+    </div>
+  </aside>
+
+  <main>
+    <div class="panel">
+      <h2>Importerade filer</h2>
+      <div id="importedFiles" class="imported-files"></div>
+    </div>
+
+    <div class="panel">
+      <b>Teckenförklaring</b>
+      <div class="legend">
+        <span>🔵 Person</span>
+        <span>🟩 Organisation</span>
+        <span>🟧 Ärende/händelse</span>
+        <span>━━ Stark koppling</span>
+        <span>━ Medelkoppling</span>
+        <span>⋯ Svag koppling</span>
+      </div>
+    </div>
+
+    <button onclick="buildGraphView()">Bygg / uppdatera sociogram</button>
+
+    <div id="graph"></div>
+
+    <h2>Vald person / koppling</h2>
+    <pre id="details">Klicka på en person eller koppling i sociogrammet.</pre>
+  </main>
+
 </div>
 
-<input type="file" id="fileInput" multiple accept=".csv,.xlsx">
+  <script>
+let activeFile = null;
+let importedFiles = [];
+let graphInstance = null;
 
-<p id="status">0 rader</p>
+const palette = ["#ef4444","#22c55e","#3b82f6","#eab308","#a855f7","#14b8a6","#f97316"];
 
-<div class="panel">
-  <b>Teckenförklaring:</b>
-  <div class="legend">
-    <span>🔵 Person</span>
-    <span>🟩 Organisation</span>
-    <span>🟧 Ärende</span>
-    <span>━━ Stark</span>
-    <span>━ Medel</span>
-    <span>⋯ Svag</span>
-  </div>
-</div>
-
-<div class="panel">
-  <b>Filer</b>
-  <div id="files"></div>
-</div>
-
-<h2>Tolka kolumner</h2>
-<div id="mapping"></div>
-
-<button onclick="build()">Lägg till i sociogram</button>
-
-<div id="graph"></div>
-
-<h2>Vald person / koppling</h2>
-<pre id="details"></pre>
-
-<script>
-
-let rows = [];
-let mapping = {};
-let columns = [];
-let fileColors = {};
-let visibleFiles = new Set();
-
-const palette = ["#ef4444","#22c55e","#3b82f6","#eab308","#a855f7","#14b8a6"];
+const columnTypes = [
+  ["ignore", "Ignorera"],
+  ["person", "Person"],
+  ["organization", "Organisation"],
+  ["case", "Ärende/händelse"],
+  ["date", "Datum"],
+  ["text", "Fritext"],
+  ["source", "Källa"],
+  ["role", "Roll"],
+  ["relation", "Relationstyp"]
+];
 
 document.getElementById("fileInput").addEventListener("change", async e => {
-  const files = [...e.target.files];
+  const file = e.target.files[0];
+  if (!file) return;
 
-  for (const file of files) {
-    const data = await readFile(file);
+  const rows = await readSpreadsheet(file);
+  const columns = [...new Set(rows.flatMap(r => Object.keys(r)))];
 
-    if (!fileColors[file.name]) {
-      fileColors[file.name] = palette[Object.keys(fileColors).length % palette.length];
-    }
+  activeFile = {
+    id: crypto.randomUUID(),
+    name: file.name,
+    rows,
+    columns,
+    mapping: {},
+    color: palette[importedFiles.length % palette.length],
+    visible: true
+  };
 
-    visibleFiles.add(file.name);
+  columns.forEach(col => {
+    activeFile.mapping[col] = guessColumnType(col);
+  });
 
-    rows.push(...data.map(r => ({
-      ...r,
-      __file: file.name
-    })));
-  }
-
-  columns = [...new Set(rows.flatMap(r => Object.keys(r)))];
-  renderMapping();
-  renderFiles();
-  updateStatus();
+  renderActiveImport();
 });
 
 document.getElementById("projectInput").addEventListener("change", async e => {
   const file = e.target.files[0];
-  const json = JSON.parse(await file.text());
+  if (!file) return;
 
-  rows = json.rows;
-  mapping = json.mapping;
-  fileColors = json.fileColors || {};
-  visibleFiles = new Set(Object.keys(fileColors));
+  const project = JSON.parse(await file.text());
+  importedFiles = project.importedFiles || [];
+  activeFile = project.activeFile || null;
 
-  columns = [...new Set(rows.flatMap(r => Object.keys(r)))];
-
-  renderMapping();
-  renderFiles();
-  updateStatus();
+  renderActiveImport();
+  renderImportedFiles();
+  buildGraphView();
 });
 
-async function readFile(file) {
+async function readSpreadsheet(file) {
   const buffer = await file.arrayBuffer();
-  const ext = file.name.split(".").pop();
+  const ext = file.name.split(".").pop().toLowerCase();
 
   if (ext === "csv") {
     let text = new TextDecoder("utf-8").decode(buffer);
-    if (text.includes("�")) {
-      text = new TextDecoder("windows-1252").decode(buffer);
-    }
+    if (text.includes("�")) text = new TextDecoder("windows-1252").decode(buffer);
 
-    const delim = text.includes(";") ? ";" : ",";
+    const firstLine = text.split(/\r?\n/)[0] || "";
+    const delimiter = (firstLine.match(/;/g) || []).length >= (firstLine.match(/,/g) || []).length ? ";" : ",";
 
-    const wb = XLSX.read(text, { type:"string", FS: delim });
+    const wb = XLSX.read(text, { type: "string", FS: delimiter });
     const ws = wb.Sheets[wb.SheetNames[0]];
-    return XLSX.utils.sheet_to_json(ws, { defval:"" });
+    return XLSX.utils.sheet_to_json(ws, { defval: "" });
   }
 
-  const wb = XLSX.read(buffer);
+  const wb = XLSX.read(buffer, { type: "array" });
   const ws = wb.Sheets[wb.SheetNames[0]];
-  return XLSX.utils.sheet_to_json(ws, { defval:"" });
+  return XLSX.utils.sheet_to_json(ws, { defval: "" });
 }
 
-function renderFiles() {
-  const div = document.getElementById("files");
+function guessColumnType(col) {
+  const c = col.toLowerCase();
+  if (c.includes("person") || c.includes("namn")) return "person";
+  if (c.includes("organisation") || c.includes("bolag") || c.includes("förening")) return "organization";
+  if (c.includes("ärende") || c.includes("mål") || c.includes("händelse")) return "case";
+  if (c.includes("datum") || c.includes("år")) return "date";
+  if (c.includes("källa") || c.includes("fil")) return "source";
+  if (c.includes("roll")) return "role";
+  if (c.includes("text") || c.includes("anteckning") || c.includes("kommentar")) return "text";
+  return "ignore";
+}
+
+function renderActiveImport() {
+  const div = document.getElementById("activeImport");
   div.innerHTML = "";
 
-  Object.keys(fileColors).forEach(file => {
-    const box = document.createElement("div");
-    box.className = "filebox";
-    box.style.borderColor = fileColors[file];
+  if (!activeFile) {
+    div.innerHTML = `<p class="small">Ingen aktiv fil vald.</p>`;
+    return;
+  }
+
+  const card = document.createElement("div");
+  card.className = "import-card";
+  card.style.borderColor = activeFile.color;
+
+  card.innerHTML = `
+    <div class="file-title">${activeFile.name}</div>
+    <p class="small">${activeFile.rows.length} rader hittades.</p>
+  `;
+
+  activeFile.columns.forEach(col => {
+    const row = document.createElement("div");
+    row.className = "column-row";
+
+    const label = document.createElement("b");
+    label.textContent = col;
+
+    const select = document.createElement("select");
+
+    columnTypes.forEach(([value, text]) => {
+      const opt = document.createElement("option");
+      opt.value = value;
+      opt.textContent = text;
+      select.appendChild(opt);
+    });
+
+    select.value = activeFile.mapping[col] || "ignore";
+    select.onchange = () => activeFile.mapping[col] = select.value;
+
+    row.appendChild(label);
+    row.appendChild(select);
+    card.appendChild(row);
+  });
+
+  const btn = document.createElement("button");
+  btn.textContent = "Lägg till i sociogram";
+  btn.onclick = lockActiveFile;
+  card.appendChild(btn);
+
+  div.appendChild(card);
+}
+
+function lockActiveFile() {
+  if (!activeFile) return;
+
+  importedFiles.push(activeFile);
+  activeFile = null;
+
+  renderActiveImport();
+  renderImportedFiles();
+  buildGraphView();
+}
+
+function renderImportedFiles() {
+  const div = document.getElementById("importedFiles");
+  div.innerHTML = "";
+
+  if (!importedFiles.length) {
+    div.innerHTML = `<p class="small">Inga filer importerade ännu.</p>`;
+    return;
+  }
+
+  importedFiles.forEach(file => {
+    const chip = document.createElement("div");
+    chip.className = "file-chip";
+    chip.style.borderColor = file.color;
 
     const checkbox = document.createElement("input");
     checkbox.type = "checkbox";
-    checkbox.checked = visibleFiles.has(file);
+    checkbox.checked = file.visible;
     checkbox.onchange = () => {
-      checkbox.checked ? visibleFiles.add(file) : visibleFiles.delete(file);
+      file.visible = checkbox.checked;
+      buildGraphView();
     };
 
-    box.appendChild(checkbox);
-    box.appendChild(document.createTextNode(" " + file));
+    const editBtn = document.createElement("button");
+    editBtn.textContent = "Redigera";
+    editBtn.onclick = () => {
+      activeFile = file;
+      importedFiles = importedFiles.filter(f => f.id !== file.id);
+      renderActiveImport();
+      renderImportedFiles();
+      buildGraphView();
+    };
 
-    div.appendChild(box);
+    chip.appendChild(checkbox);
+    chip.appendChild(document.createTextNode(" " + file.name));
+    chip.appendChild(document.createElement("br"));
+    chip.appendChild(document.createTextNode(file.rows.length + " rader"));
+    chip.appendChild(document.createElement("br"));
+    chip.appendChild(editBtn);
+
+    div.appendChild(chip);
   });
 }
 
-function renderMapping() {
-  const div = document.getElementById("mapping");
-  div.innerHTML = "";
-
-  columns.forEach(col => {
-    const row = document.createElement("div");
-
-    row.innerHTML = `
-      <b>${col}</b>
-      <select onchange="mapping['${col}']=this.value">
-        <option value="ignore">Ignorera</option>
-        <option value="person">Person</option>
-        <option value="organization">Organisation</option>
-        <option value="case">Ärende</option>
-      </select>
-    `;
-
-    div.appendChild(row);
-  });
+function clean(v) {
+  return String(v ?? "").trim();
 }
 
-function buildGraph() {
+function nodeId(type, label) {
+  return type + ":" + label.toLowerCase();
+}
+
+function buildDataGraph() {
   const nodes = new Map();
   const edges = new Map();
 
-  function addNode(label,type){
-    const id = type+":"+label.toLowerCase();
-    if(!nodes.has(id)) nodes.set(id,{id,label,type});
+  function addNode(label, type, file) {
+    const id = nodeId(type, label);
+    if (!nodes.has(id)) {
+      nodes.set(id, { id, label, type, files: [file.name] });
+    } else {
+      const n = nodes.get(id);
+      if (!n.files.includes(file.name)) n.files.push(file.name);
+    }
     return id;
   }
 
-  function addEdge(a,b,strength,row){
-    if(a===b) return;
-    const id = [a,b].sort().join("--");
+  function addEdge(a, b, strength, row, file) {
+    if (a === b) return;
 
-    if(!edges.has(id)){
-      edges.set(id,{id,source:a,target:b,strength,rows:[]});
+    const [source, target] = [a, b].sort();
+    const id = source + "--" + target;
+
+    if (!edges.has(id)) {
+      edges.set(id, { id, source, target, strength, rows: [], files: [] });
     }
 
-    edges.get(id).rows.push(row);
+    const e = edges.get(id);
+    e.rows.push({ ...row, __fil: file.name });
+    if (!e.files.includes(file.name)) e.files.push(file.name);
   }
 
-  const persons = columns.filter(c=>mapping[c]==="person");
-  const orgs = columns.filter(c=>mapping[c]==="organization");
-  const cases = columns.filter(c=>mapping[c]==="case");
+  importedFiles.filter(f => f.visible).forEach(file => {
+    const personCols = file.columns.filter(c => file.mapping[c] === "person");
+    const orgCols = file.columns.filter(c => file.mapping[c] === "organization");
+    const caseCols = file.columns.filter(c => file.mapping[c] === "case");
+    const textCols = file.columns.filter(c => file.mapping[c] === "text");
 
-  rows.filter(r=>visibleFiles.has(r.__file)).forEach(row=>{
+    file.rows.forEach(row => {
+      const persons = personCols.map(c => clean(row[c])).filter(Boolean);
+      const orgs = orgCols.map(c => clean(row[c])).filter(Boolean);
+      const cases = caseCols.map(c => clean(row[c])).filter(Boolean);
 
-    const p = persons.map(c=>row[c]).filter(Boolean);
-    const o = orgs.map(c=>row[c]).filter(Boolean);
-    const c = cases.map(c=>row[c]).filter(Boolean);
+      const pIds = persons.map(p => addNode(p, "person", file));
+      const oIds = orgs.map(o => addNode(o, "organization", file));
+      const cIds = cases.map(c => addNode(c, "case", file));
 
-    const pIds = p.map(x=>addNode(x,"person"));
-    const oIds = o.map(x=>addNode(x,"organization"));
-    const cIds = c.map(x=>addNode(x,"case"));
-
-    for(let i=0;i<pIds.length;i++){
-      for(let j=i+1;j<pIds.length;j++){
-        addEdge(pIds[i],pIds[j],"strong",row);
+      for (let i = 0; i < pIds.length; i++) {
+        for (let j = i + 1; j < pIds.length; j++) {
+          addEdge(pIds[i], pIds[j], "strong", row, file);
+        }
       }
-    }
 
-    pIds.forEach(pi=>{
-      oIds.forEach(oi=>addEdge(pi,oi,"medium",row));
-      cIds.forEach(ci=>addEdge(pi,ci,"medium",row));
+      pIds.forEach(p => {
+        oIds.forEach(o => addEdge(p, o, "medium", row, file));
+        cIds.forEach(c => addEdge(p, c, "medium", row, file));
+      });
+
+      if (textCols.length && persons.length > 1) {
+        for (let i = 0; i < pIds.length; i++) {
+          for (let j = i + 1; j < pIds.length; j++) {
+            addEdge(pIds[i], pIds[j], "weak", row, file);
+          }
+        }
+      }
     });
-
   });
 
-  return {nodes:[...nodes.values()],edges:[...edges.values()]};
+  return { nodes: [...nodes.values()], edges: [...edges.values()] };
 }
 
-function build(){
-  const g = buildGraph();
+function buildGraphView() {
+  const graph = buildDataGraph();
 
-  const cy = cytoscape({
+  if (graphInstance) graphInstance.destroy();
+
+  graphInstance = cytoscape({
     container: document.getElementById("graph"),
-    elements:[
-      ...g.nodes.map(n=>({data:n})),
-      ...g.edges.map(e=>({data:e}))
+    elements: [
+      ...graph.nodes.map(n => ({ data: n })),
+      ...graph.edges.map(e => ({ data: e }))
     ],
-    style:[
-      {selector:"node",style:{label:"data(label)","background-color":"#3b82f6"}},
-      {selector:'node[type="organization"]',style:{"background-color":"#22c55e"}},
-      {selector:'node[type="case"]',style:{"background-color":"#f59e0b"}},
-      {selector:'edge[strength="strong"]',style:{width:4}},
-      {selector:'edge[strength="medium"]',style:{width:2}},
-      {selector:".hl",style:{"background-color":"red","line-color":"red"}}
+    style: [
+      {
+        selector: "node",
+        style: {
+          label: "data(label)",
+          "background-color": "#2563eb",
+          color: "#111827",
+          "font-size": 10
+        }
+      },
+      {
+        selector: 'node[type="organization"]',
+        style: { "background-color": "#16a34a", shape: "rectangle" }
+      },
+      {
+        selector: 'node[type="case"]',
+        style: { "background-color": "#f59e0b", shape: "diamond" }
+      },
+      {
+        selector: "edge",
+        style: { width: 2, "line-color": "#9ca3af" }
+      },
+      {
+        selector: 'edge[strength="strong"]',
+        style: { width: 4, "line-style": "solid" }
+      },
+      {
+        selector: 'edge[strength="medium"]',
+        style: { width: 2, "line-style": "solid" }
+      },
+      {
+        selector: 'edge[strength="weak"]',
+        style: { width: 1, "line-style": "dotted" }
+      },
+      {
+        selector: ".highlighted",
+        style: {
+          "background-color": "#ef4444",
+          "line-color": "#ef4444",
+          width: 5
+        }
+      }
     ],
-    layout:{name:"cose"}
+    layout: { name: "cose", animate: false }
   });
 
-  cy.on("tap","node",evt=>{
-    cy.elements().removeClass("hl");
+  graphInstance.on("tap", "node", evt => {
+    graphInstance.elements().removeClass("highlighted");
 
     const node = evt.target;
-    node.addClass("hl");
-    node.connectedEdges().addClass("hl");
+    node.addClass("highlighted");
+    node.connectedEdges().addClass("highlighted");
+    node.connectedEdges().connectedNodes().addClass("highlighted");
 
     const label = node.data("label");
 
-    const related = rows.filter(r =>
-      Object.values(r).some(v => String(v).includes(label))
-    );
+    const relatedRows = [];
+
+    importedFiles.forEach(file => {
+      file.rows.forEach(row => {
+        const hit = Object.values(row).some(v =>
+          String(v ?? "").toLowerCase().includes(label.toLowerCase())
+        );
+
+        if (hit) relatedRows.push({ __fil: file.name, ...row });
+      });
+    });
 
     document.getElementById("details").textContent =
-      JSON.stringify(related,null,2);
+      JSON.stringify(relatedRows, null, 2);
   });
 
-  cy.on("tap","edge",evt=>{
+  graphInstance.on("tap", "edge", evt => {
     document.getElementById("details").textContent =
-      JSON.stringify(evt.target.data("rows"),null,2);
+      JSON.stringify(evt.target.data("rows"), null, 2);
   });
 }
 
-function exportProject(){
-  const blob = new Blob([JSON.stringify({
-    rows,
-    mapping,
-    fileColors
-  },null,2)],{type:"application/json"});
+function exportProject() {
+  const blob = new Blob(
+    [JSON.stringify({ importedFiles, activeFile }, null, 2)],
+    { type: "application/json;charset=utf-8" }
+  );
 
-  const a=document.createElement("a");
-  a.href=URL.createObjectURL(blob);
-  a.download="projekt.json";
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "sociogram-projekt.json";
   a.click();
 }
 
-function resetProject(){
-  rows=[];
-  mapping={};
-  fileColors={};
-  visibleFiles.clear();
-  document.getElementById("graph").innerHTML="";
-  document.getElementById("details").textContent="";
-  updateStatus();
-  renderFiles();
-  renderMapping();
+function resetProject() {
+  activeFile = null;
+  importedFiles = [];
+
+  if (graphInstance) graphInstance.destroy();
+  graphInstance = null;
+
+  document.getElementById("details").textContent =
+    "Klicka på en person eller koppling i sociogrammet.";
+
+  renderActiveImport();
+  renderImportedFiles();
 }
 
-function updateStatus(){
-  document.getElementById("status").textContent =
-    rows.length + " rader";
-}
-
+renderActiveImport();
+renderImportedFiles();
 </script>
 
 </body>
