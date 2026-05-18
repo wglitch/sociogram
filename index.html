@@ -1,124 +1,188 @@
 <!doctype html>
 <html lang="sv">
 <head>
-  <meta charset="UTF-8" />
-  <title>Sociogram V1</title>
-  <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/cytoscape/dist/cytoscape.min.js"></script>
-  <style>
-    body { font-family: system-ui; margin: 20px; }
-    #graph { height: 650px; border: 1px solid #ccc; margin-top: 20px; }
-    select, button, input { margin: 5px; }
-    pre { background:#f4f4f4; padding:10px; max-height:300px; overflow:auto; }
-    .colrow { margin: 4px 0; }
-  </style>
+<meta charset="UTF-8" />
+<title>Sociogram V2</title>
+
+<script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/cytoscape/dist/cytoscape.min.js"></script>
+
+<style>
+body { font-family: system-ui; margin: 20px; }
+
+.topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+#graph {
+  height: 600px;
+  border: 1px solid #ccc;
+  margin-top: 20px;
+}
+
+.panel {
+  border: 1px solid #ccc;
+  padding: 10px;
+  margin-top: 10px;
+}
+
+.filebox {
+  padding: 5px;
+  margin: 5px 0;
+  border-left: 6px solid;
+}
+
+.legend span {
+  display:inline-block;
+  margin-right:10px;
+}
+
+pre {
+  background:#f4f4f4;
+  padding:10px;
+  max-height:300px;
+  overflow:auto;
+}
+</style>
 </head>
+
 <body>
-  <h1>Sociogram V1</h1>
 
-  <p>Ladda upp en eller flera Excel/CSV-filer. Nya filer läggs till i samma sociogram.</p>
+<div class="topbar">
+  <h1>Sociogram V2</h1>
+  <div>
+    <button onclick="exportProject()">Exportera</button>
+    <input type="file" id="projectInput" accept=".json">
+    <button onclick="resetProject()">Rensa</button>
+  </div>
+</div>
 
-  <input type="file" id="fileInput" accept=".xlsx,.xls,.csv" multiple />
-  <p id="status">0 rader importerade</p>
+<input type="file" id="fileInput" multiple accept=".csv,.xlsx">
 
-  <h2>Tolka kolumner</h2>
-  <div id="mapping"></div>
+<p id="status">0 rader</p>
 
-  <button onclick="build()">Bygg sociogram</button>
-  <button onclick="exportProject()">Exportera projekt</button>
-  <input type="file" id="projectInput" accept=".json" />
+<div class="panel">
+  <b>Teckenförklaring:</b>
+  <div class="legend">
+    <span>🔵 Person</span>
+    <span>🟩 Organisation</span>
+    <span>🟧 Ärende</span>
+    <span>━━ Stark</span>
+    <span>━ Medel</span>
+    <span>⋯ Svag</span>
+  </div>
+</div>
 
-  <div id="graph"></div>
+<div class="panel">
+  <b>Filer</b>
+  <div id="files"></div>
+</div>
 
-  <h2>Underlag för vald koppling</h2>
-  <pre id="details"></pre>
+<h2>Tolka kolumner</h2>
+<div id="mapping"></div>
+
+<button onclick="build()">Lägg till i sociogram</button>
+
+<div id="graph"></div>
+
+<h2>Vald person / koppling</h2>
+<pre id="details"></pre>
 
 <script>
+
 let rows = [];
-let columns = [];
 let mapping = {};
+let columns = [];
+let fileColors = {};
+let visibleFiles = new Set();
+
+const palette = ["#ef4444","#22c55e","#3b82f6","#eab308","#a855f7","#14b8a6"];
 
 document.getElementById("fileInput").addEventListener("change", async e => {
   const files = [...e.target.files];
 
   for (const file of files) {
-    const importedRows = await readSpreadsheet(file);
+    const data = await readFile(file);
 
-    const rowsWithSource = importedRows.map(row => ({
-      ...row,
-      __filnamn: file.name
-    }));
+    if (!fileColors[file.name]) {
+      fileColors[file.name] = palette[Object.keys(fileColors).length % palette.length];
+    }
 
-    rows = [...rows, ...rowsWithSource];
+    visibleFiles.add(file.name);
+
+    rows.push(...data.map(r => ({
+      ...r,
+      __file: file.name
+    })));
   }
 
-  columns = [...new Set(rows.flatMap(row => Object.keys(row)))];
-
-  if (!mapping["__filnamn"]) {
-    mapping["__filnamn"] = "source";
-  }
-
+  columns = [...new Set(rows.flatMap(r => Object.keys(r)))];
   renderMapping();
+  renderFiles();
   updateStatus();
 });
 
 document.getElementById("projectInput").addEventListener("change", async e => {
   const file = e.target.files[0];
-  const text = await file.text();
-  const project = JSON.parse(text);
+  const json = JSON.parse(await file.text());
 
-  rows = project.rows || [];
-  mapping = project.mapping || {};
-  columns = [...new Set(rows.flatMap(row => Object.keys(row)))];
+  rows = json.rows;
+  mapping = json.mapping;
+  fileColors = json.fileColors || {};
+  visibleFiles = new Set(Object.keys(fileColors));
+
+  columns = [...new Set(rows.flatMap(r => Object.keys(r)))];
 
   renderMapping();
+  renderFiles();
   updateStatus();
-  build();
 });
 
-async function readSpreadsheet(file) {
-  const extension = file.name.split(".").pop().toLowerCase();
+async function readFile(file) {
+  const buffer = await file.arrayBuffer();
+  const ext = file.name.split(".").pop();
 
-  if (extension === "csv") {
-    const buffer = await file.arrayBuffer();
-
+  if (ext === "csv") {
     let text = new TextDecoder("utf-8").decode(buffer);
-
     if (text.includes("�")) {
       text = new TextDecoder("windows-1252").decode(buffer);
     }
 
-    const delimiter = guessDelimiter(text);
+    const delim = text.includes(";") ? ";" : ",";
 
-    const workbook = XLSX.read(text, {
-      type: "string",
-      raw: false,
-      FS: delimiter
-    });
-
-    const sheet = workbook.Sheets[workbook.SheetNames[0]];
-    return XLSX.utils.sheet_to_json(sheet, { defval: "" });
+    const wb = XLSX.read(text, { type:"string", FS: delim });
+    const ws = wb.Sheets[wb.SheetNames[0]];
+    return XLSX.utils.sheet_to_json(ws, { defval:"" });
   }
 
-  const buffer = await file.arrayBuffer();
-  const workbook = XLSX.read(buffer, { type: "array" });
-  const sheet = workbook.Sheets[workbook.SheetNames[0]];
-
-  return XLSX.utils.sheet_to_json(sheet, { defval: "" });
+  const wb = XLSX.read(buffer);
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  return XLSX.utils.sheet_to_json(ws, { defval:"" });
 }
 
-function guessDelimiter(text) {
-  const firstLine = text.split(/\r?\n/)[0] || "";
-  const semicolons = (firstLine.match(/;/g) || []).length;
-  const commas = (firstLine.match(/,/g) || []).length;
-  return semicolons >= commas ? ";" : ",";
-}
+function renderFiles() {
+  const div = document.getElementById("files");
+  div.innerHTML = "";
 
-function updateStatus() {
-  document.getElementById("status").textContent =
-    rows.length + " rader importerade från " +
-    new Set(rows.map(r => r.__filnamn).filter(Boolean)).size +
-    " filer";
+  Object.keys(fileColors).forEach(file => {
+    const box = document.createElement("div");
+    box.className = "filebox";
+    box.style.borderColor = fileColors[file];
+
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = visibleFiles.has(file);
+    checkbox.onchange = () => {
+      checkbox.checked ? visibleFiles.add(file) : visibleFiles.delete(file);
+    };
+
+    box.appendChild(checkbox);
+    box.appendChild(document.createTextNode(" " + file));
+
+    div.appendChild(box);
+  });
 }
 
 function renderMapping() {
@@ -127,197 +191,146 @@ function renderMapping() {
 
   columns.forEach(col => {
     const row = document.createElement("div");
-    row.className = "colrow";
 
-    const label = document.createElement("b");
-    label.textContent = col + " ";
-
-    const select = document.createElement("select");
-    select.innerHTML = `
-      <option value="ignore">Ignorera</option>
-      <option value="person">Person</option>
-      <option value="organization">Organisation</option>
-      <option value="case">Ärende/händelse</option>
-      <option value="date">Datum</option>
-      <option value="text">Fritext</option>
-      <option value="source">Källa</option>
+    row.innerHTML = `
+      <b>${col}</b>
+      <select onchange="mapping['${col}']=this.value">
+        <option value="ignore">Ignorera</option>
+        <option value="person">Person</option>
+        <option value="organization">Organisation</option>
+        <option value="case">Ärende</option>
+      </select>
     `;
 
-    select.value = mapping[col] || "ignore";
-
-    select.addEventListener("change", () => {
-      mapping[col] = select.value;
-    });
-
-    row.appendChild(label);
-    row.appendChild(select);
     div.appendChild(row);
   });
-}
-
-function clean(v) {
-  return String(v ?? "").trim();
-}
-
-function nodeId(type, label) {
-  return type + ":" + label.toLowerCase();
 }
 
 function buildGraph() {
   const nodes = new Map();
   const edges = new Map();
 
-  function addNode(label, type) {
-    const id = nodeId(type, label);
-
-    if (!nodes.has(id)) {
-      nodes.set(id, { id, label, type });
-    }
-
+  function addNode(label,type){
+    const id = type+":"+label.toLowerCase();
+    if(!nodes.has(id)) nodes.set(id,{id,label,type});
     return id;
   }
 
-  function addEdge(a, b, strength, row) {
-    if (a === b) return;
+  function addEdge(a,b,strength,row){
+    if(a===b) return;
+    const id = [a,b].sort().join("--");
 
-    const ids = [a, b].sort();
-    const id = ids[0] + "--" + ids[1];
-
-    if (!edges.has(id)) {
-      edges.set(id, {
-        id,
-        source: ids[0],
-        target: ids[1],
-        strength,
-        rows: []
-      });
+    if(!edges.has(id)){
+      edges.set(id,{id,source:a,target:b,strength,rows:[]});
     }
 
     edges.get(id).rows.push(row);
   }
 
-  const personCols = columns.filter(c => mapping[c] === "person");
-  const orgCols = columns.filter(c => mapping[c] === "organization");
-  const caseCols = columns.filter(c => mapping[c] === "case");
+  const persons = columns.filter(c=>mapping[c]==="person");
+  const orgs = columns.filter(c=>mapping[c]==="organization");
+  const cases = columns.filter(c=>mapping[c]==="case");
 
-  rows.forEach(row => {
-    const persons = personCols.map(c => clean(row[c])).filter(Boolean);
-    const orgs = orgCols.map(c => clean(row[c])).filter(Boolean);
-    const cases = caseCols.map(c => clean(row[c])).filter(Boolean);
+  rows.filter(r=>visibleFiles.has(r.__file)).forEach(row=>{
 
-    const personIds = persons.map(p => addNode(p, "person"));
-    const orgIds = orgs.map(o => addNode(o, "organization"));
-    const caseIds = cases.map(c => addNode(c, "case"));
+    const p = persons.map(c=>row[c]).filter(Boolean);
+    const o = orgs.map(c=>row[c]).filter(Boolean);
+    const c = cases.map(c=>row[c]).filter(Boolean);
 
-    for (let i = 0; i < personIds.length; i++) {
-      for (let j = i + 1; j < personIds.length; j++) {
-        addEdge(personIds[i], personIds[j], "strong", row);
+    const pIds = p.map(x=>addNode(x,"person"));
+    const oIds = o.map(x=>addNode(x,"organization"));
+    const cIds = c.map(x=>addNode(x,"case"));
+
+    for(let i=0;i<pIds.length;i++){
+      for(let j=i+1;j<pIds.length;j++){
+        addEdge(pIds[i],pIds[j],"strong",row);
       }
     }
 
-    personIds.forEach(p => {
-      orgIds.forEach(o => addEdge(p, o, "medium", row));
-      caseIds.forEach(c => addEdge(p, c, "medium", row));
+    pIds.forEach(pi=>{
+      oIds.forEach(oi=>addEdge(pi,oi,"medium",row));
+      cIds.forEach(ci=>addEdge(pi,ci,"medium",row));
     });
+
   });
 
-  return {
-    nodes: [...nodes.values()],
-    edges: [...edges.values()]
-  };
+  return {nodes:[...nodes.values()],edges:[...edges.values()]};
 }
 
-function build() {
-  const graph = buildGraph();
+function build(){
+  const g = buildGraph();
 
   const cy = cytoscape({
     container: document.getElementById("graph"),
-    elements: [
-      ...graph.nodes.map(n => ({ data: n })),
-      ...graph.edges.map(e => ({ data: e }))
+    elements:[
+      ...g.nodes.map(n=>({data:n})),
+      ...g.edges.map(e=>({data:e}))
     ],
-    style: [
-      {
-        selector: "node",
-        style: {
-          label: "data(label)",
-          "background-color": "#2563eb",
-          color: "#111",
-          "font-size": 10
-        }
-      },
-      {
-        selector: 'node[type="organization"]',
-        style: {
-          "background-color": "#16a34a",
-          shape: "rectangle"
-        }
-      },
-      {
-        selector: 'node[type="case"]',
-        style: {
-          "background-color": "#f59e0b",
-          shape: "diamond"
-        }
-      },
-      {
-        selector: "edge",
-        style: {
-          width: 2,
-          "line-color": "#999"
-        }
-      },
-      {
-        selector: 'edge[strength="strong"]',
-        style: {
-          width: 4,
-          "line-style": "solid"
-        }
-      },
-      {
-        selector: 'edge[strength="medium"]',
-        style: {
-          width: 2,
-          "line-style": "solid"
-        }
-      },
-      {
-        selector: ".highlighted",
-        style: {
-          "background-color": "#ef4444",
-          "line-color": "#ef4444",
-          width: 5
-        }
-      }
+    style:[
+      {selector:"node",style:{label:"data(label)","background-color":"#3b82f6"}},
+      {selector:'node[type="organization"]',style:{"background-color":"#22c55e"}},
+      {selector:'node[type="case"]',style:{"background-color":"#f59e0b"}},
+      {selector:'edge[strength="strong"]',style:{width:4}},
+      {selector:'edge[strength="medium"]',style:{width:2}},
+      {selector:".hl",style:{"background-color":"red","line-color":"red"}}
     ],
-    layout: { name: "cose" }
+    layout:{name:"cose"}
   });
 
-  cy.on("tap", "node", evt => {
-    cy.elements().removeClass("highlighted");
+  cy.on("tap","node",evt=>{
+    cy.elements().removeClass("hl");
+
     const node = evt.target;
-    node.addClass("highlighted");
-    node.connectedEdges().addClass("highlighted");
-    node.connectedEdges().connectedNodes().addClass("highlighted");
+    node.addClass("hl");
+    node.connectedEdges().addClass("hl");
+
+    const label = node.data("label");
+
+    const related = rows.filter(r =>
+      Object.values(r).some(v => String(v).includes(label))
+    );
+
+    document.getElementById("details").textContent =
+      JSON.stringify(related,null,2);
   });
 
-  cy.on("tap", "edge", evt => {
+  cy.on("tap","edge",evt=>{
     document.getElementById("details").textContent =
-      JSON.stringify(evt.target.data("rows"), null, 2);
+      JSON.stringify(evt.target.data("rows"),null,2);
   });
 }
 
-function exportProject() {
-  const blob = new Blob(
-    [JSON.stringify({ rows, mapping }, null, 2)],
-    { type: "application/json;charset=utf-8" }
-  );
+function exportProject(){
+  const blob = new Blob([JSON.stringify({
+    rows,
+    mapping,
+    fileColors
+  },null,2)],{type:"application/json"});
 
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = "sociogram-project.json";
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(blob);
+  a.download="projekt.json";
   a.click();
 }
+
+function resetProject(){
+  rows=[];
+  mapping={};
+  fileColors={};
+  visibleFiles.clear();
+  document.getElementById("graph").innerHTML="";
+  document.getElementById("details").textContent="";
+  updateStatus();
+  renderFiles();
+  renderMapping();
+}
+
+function updateStatus(){
+  document.getElementById("status").textContent =
+    rows.length + " rader";
+}
+
 </script>
+
 </body>
 </html>
